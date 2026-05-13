@@ -1,0 +1,235 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Crime Vocab: Head Tilt Challenge</title>
+    
+    <!-- Load MediaPipe Libraries -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs" type="module"></script>
+
+    <style>
+        body {
+            font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif;
+            background-color: #f0f4f8;
+            display: flex;
+            flex-direction: column;
+            align-items: center;
+            margin: 0;
+            overflow: hidden;
+        }
+
+        #game-container {
+            text-align: center;
+            max-width: 800px;
+            padding: 20px;
+            z-index: 2;
+        }
+
+        /* Camera Feed Styling */
+        #video-container {
+            position: fixed;
+            bottom: 20px;
+            right: 20px;
+            width: 200px;
+            border: 4px solid #333;
+            border-radius: 10px;
+            transform: scaleX(-1); /* Mirror view */
+        }
+
+        canvas {
+            display: none; /* We only need the data, not the overlay */
+        }
+
+        /* UI Elements */
+        .card {
+            background: white;
+            padding: 40px;
+            border-radius: 20px;
+            box-shadow: 0 10px 25px rgba(0,0,0,0.1);
+            margin-top: 50px;
+        }
+
+        .definition { font-size: 1.5rem; color: #555; margin-bottom: 10px; }
+        .vocab-word { font-size: 3rem; font-weight: bold; color: #2c3e50; }
+        
+        .controls {
+            display: flex;
+            justify-content: space-around;
+            margin-top: 30px;
+            width: 100%;
+        }
+
+        .tilt-box {
+            padding: 15px;
+            border: 3px dashed #ccc;
+            border-radius: 10px;
+            width: 40%;
+        }
+
+        .score-board { font-size: 1.2rem; margin-top: 20px; font-weight: bold; }
+        
+        #feedback {
+            position: fixed;
+            top: 50%;
+            left: 50%;
+            transform: translate(-50%, -50%);
+            font-size: 5rem;
+            display: none;
+        }
+
+        .explanation {
+            font-style: italic;
+            color: #27ae60;
+            margin-top: 20px;
+            font-size: 1.2rem;
+            min-height: 1.5em;
+        }
+
+        #status { color: red; font-weight: bold; }
+    </style>
+</head>
+<body>
+
+<div id="game-container">
+    <h1>⚖️ Crime Vocabulary Game</h1>
+    <p>Tilt your head to answer!</p>
+    
+    <div class="score-board">Score: <span id="score">0</span></div>
+
+    <div class="card">
+        <div class="definition" id="definition-text">Loading game...</div>
+        <div class="vocab-word" id="word-text">---</div>
+        <div class="explanation" id="explanation-text"></div>
+        
+        <div class="controls">
+            <div class="tilt-box" id="left-box">⬅️ Tilt LEFT<br><b>Matches!</b></div>
+            <div class="tilt-box" id="right-box">Tilt RIGHT ➡️<br><b>Does NOT Match!</b></div>
+        </div>
+    </div>
+    
+    <p id="status">Waiting for camera...</p>
+</div>
+
+<div id="feedback"></div>
+<video id="webcam" autoplay playsinline></video>
+
+<script type="module">
+    import { FaceLandmarker, FilesetResolver } from "https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/vision_bundle.mjs";
+
+    const video = document.getElementById("webcam");
+    const statusText = document.getElementById("status");
+    const definitionEl = document.getElementById("definition-text");
+    const wordEl = document.getElementById("word-text");
+    const explanationEl = document.getElementById("explanation-text");
+    const scoreEl = document.getElementById("score");
+    const feedbackEl = document.getElementById("feedback");
+
+    let faceLandmarker;
+    let runningMode = "VIDEO";
+    let score = 0;
+    let canAnswer = true;
+
+    // Vocabulary Content
+    const database = [
+        { word: "Arsonist", def: "A person who sets fire to a building on purpose.", correct: true, explain: "An arsonist starts dangerous fires illegally." },
+        { word: "Burglar", def: "A person who breaks into a house to steal things.", correct: true, explain: "A burglar enters buildings to steal." },
+        { word: "Vandal", def: "A person who damages public property (like breaking windows).", correct: true, explain: "A vandal destroys things for no reason." },
+        { word: "Shoplifter", def: "A person who takes things from a shop without paying.", correct: true, explain: "A shoplifter steals items from stores." },
+        { word: "Kidnapper", def: "A person who kills another person.", correct: false, explain: "No! A kidnapper takes a person away by force." },
+        { word: "Trespasser", def: "A person who enters someone's land without permission.", correct: true, explain: "A trespasser goes where they aren't allowed." },
+        { word: "Robber", def: "A person who paints beautiful pictures on walls.", correct: false, explain: "No! A robber steals from people or banks using force." },
+        { word: "Murderer", def: "A person who kills someone on purpose.", correct: true, explain: "Murder is the crime of taking a life." }
+    ];
+
+    let currentItem = {};
+
+    // Initialize Face Landmarker
+    async function init() {
+        const vision = await FilesetResolver.forVisionTasks("https://cdn.jsdelivr.net/npm/@mediapipe/tasks-vision/wasm");
+        faceLandmarker = await FaceLandmarker.createFromOptions(vision, {
+            baseOptions: { modelAssetPath: `https://storage.googleapis.com/mediapipe-models/face_landmarker/face_landmarker/float16/1/face_landmarker.task`, delegate: "GPU" },
+            outputFaceBlendshapes: true,
+            runningMode: runningMode,
+            numFaces: 1
+        });
+        startCamera();
+    }
+
+    function startCamera() {
+        navigator.mediaDevices.getUserMedia({ video: true }).then((stream) => {
+            video.srcObject = stream;
+            video.addEventListener("loadeddata", predictWebcam);
+            statusText.innerText = "Camera Active! Tilt your head to start.";
+            statusText.style.color = "green";
+            nextQuestion();
+        });
+    }
+
+    function nextQuestion() {
+        currentItem = database[Math.floor(Math.random() * database.length)];
+        definitionEl.innerText = currentItem.def;
+        wordEl.innerText = currentItem.word;
+        explanationEl.innerText = "";
+        canAnswer = true;
+        document.getElementById("left-box").style.backgroundColor = "transparent";
+        document.getElementById("right-box").style.backgroundColor = "transparent";
+    }
+
+    function handleAnswer(tiltedMatch) {
+        if (!canAnswer) return;
+        canAnswer = false;
+
+        const isCorrect = (tiltedMatch === currentItem.correct);
+        
+        if (isCorrect) {
+            score++;
+            scoreEl.innerText = score;
+            showFeedback("✅", "#2ecc71");
+        } else {
+            showFeedback("❌", "#e74c3c");
+        }
+
+        explanationEl.innerText = currentItem.explain;
+        
+        setTimeout(nextQuestion, 3000); // Wait 3 seconds before next question
+    }
+
+    function showFeedback(icon, color) {
+        feedbackEl.innerText = icon;
+        feedbackEl.style.display = "block";
+        feedbackEl.style.color = color;
+        setTimeout(() => { feedbackEl.style.display = "none"; }, 1000);
+    }
+
+    async function predictWebcam() {
+        let startTimeMs = performance.now();
+        const results = faceLandmarker.detectForVideo(video, startTimeMs);
+
+        if (results.faceLandmarks && results.faceLandmarks.length > 0) {
+            const landmarks = results.faceLandmarks[0];
+            
+            // Landmark 33 is Left Eye, Landmark 263 is Right Eye
+            const leftEyeY = landmarks[33].y;
+            const rightEyeY = landmarks[263].y;
+            const tiltThreshold = 0.05; // Adjust sensitivity here
+
+            if (canAnswer) {
+                if (leftEyeY - rightEyeY > tiltThreshold) {
+                    // Tilted Left
+                    document.getElementById("left-box").style.backgroundColor = "#d1f2eb";
+                    handleAnswer(true);
+                } else if (rightEyeY - leftEyeY > tiltThreshold) {
+                    // Tilted Right
+                    document.getElementById("right-box").style.backgroundColor = "#fadbd8";
+                    handleAnswer(false);
+                }
+            }
+        }
+        window.requestAnimationFrame(predictWebcam);
+    }
+
+    init();
+</script>
+</body>
+</html>
